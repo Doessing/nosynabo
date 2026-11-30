@@ -191,4 +191,12 @@ Results render in stages instead of waiting for tinglysning: a basis card
 `/api/click` (~0.2-0.7 s), Boligsiden started in parallel (boligareal
 `living_area_m2`, "Til salg", salgshistorik), then the tingbog cards. Card
 order: matrikler, vurdering, ejere, salgshistorik, hæftelser, servitutter.
-Click flow still starts Boligsiden after tinglysning (address not known yet).
+Map click: `/api/click` picks the DAR adgangsadresse nearest the click (own
+parcel, else SFE siblings) and returns it as `adresse`. The UI shows it,
+starts Boligsiden on it and passes it as `adgang` to `/api/lookup-matrikel`,
+which tries it first in tinglysning and returns `opslag_adresse`. If that
+differs (e.g. 12B is a second house whose tingbog lives under 12A), the label
+switches and Boligsiden is re-fetched; stale responses are dropped, so label,
+Boligsiden and tingbog always refer to the same address. Also fixed: click
+candidates were tried alphabetically, and `items[0]` gave a random flat's
+tingbog in ejerlejlighed buildings (now `_pick_item` -> main property).
