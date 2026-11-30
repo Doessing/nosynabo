@@ -8,6 +8,7 @@ import copy
 import logging
 import os
 import subprocess
+import sys
 from contextlib import asynccontextmanager
 
 import requests
@@ -23,6 +24,7 @@ from nosy_nabo import TinglysningClient, get_loan_type_info, start_dst_refresher
 from boligsiden import get_sales_history
 from resolver import resolve as resolve_address, ResolveError
 import dafo
+import tracing
 
 log = logging.getLogger(__name__)
 
@@ -259,6 +261,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="nosy-nabo", lifespan=lifespan)
+app.middleware("http")(tracing.middleware)
 
 # Self-hosted Leaflet (and any future static assets). Mounted before the MCP
 # catch-all on / so /static/* routes resolve here. StaticFiles sets
@@ -780,6 +783,7 @@ def version():
 # streamable_http_app() registers its handler at /mcp inside the sub-app;
 # mounting the sub-app at / keeps the final endpoint at POST /mcp.
 app.mount("/", _mcp_asgi)
+tracing.install(sys.modules[__name__])
 
 
 if __name__ == "__main__":
