@@ -171,3 +171,15 @@ Remaining improvement points (cold path, after dst-store):
 - `annotate_loan_types` still ~57 ms/lookup wall (not DST) - find which upstream.
 - Warm path (p50 35 ms) is tinglysning `ejendomsoeg/soeg`, uncached - nothing for
   Rust to win there.
+
+## trace (2026-11, dev only)
+
+Per-request step timing for `/api/*` (`tracing.py`), on by default when
+`NOSYNABO_ENV=dev` (`NOSYNABO_TRACE=1/0` overrides). Each request gets a
+`Server-Timing` header (DevTools -> Network -> Timing) and one JSON line in
+`data/traces.jsonl` (20 MB rotation, `NOSYNABO_TRACE_FILE`). No addresses,
+names or IPs are stored: `user` is the self-set tag from `?trace_tag=<name>`
+(cookie `nosy_trace`, `[a-z0-9-]{1,32}`) or `anon-<hash>` of IP + User-Agent with
+an in-memory salt rotated daily. Report: `python3 tools/trace_report.py
+[--user mig | --exclude mig] [--path /api/lookup] [--since YYYY-MM-DD]`.
+Before enabling on prod: mention it in the privacy text.
