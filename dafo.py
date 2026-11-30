@@ -23,7 +23,7 @@ import os
 import re
 import threading
 from datetime import datetime, timezone
-from math import hypot
+from math import cos, hypot, radians
 from typing import Any
 
 import requests
@@ -590,3 +590,30 @@ def jordstykke_at(lat: float, lng: float) -> str | None:
                f'{{wkt:{_lit(f"POINT ({x:.2f} {y:.2f})")}, crs:25832}}}}}}){{ nodes{{ jordstykkeLokalId }} }}')
     n = _nodes(data, "MAT_Lodflade")
     return n[0]["jordstykkeLokalId"] if n else None
+
+
+@cached(_mat_cache, lock=_mat_lock, key=lambda j, s: ("property_addresses", j, s))
+def property_addresses(jordstykke_id: str, sfe: str | None) -> list[dict]:
+    """Adgangsadresser for a clicked parcel: its own, else those on the other
+    jordstykker of the same samlet fast ejendom (fields, roads, gardens)."""
+    own = husnumre_on_jordstykke(jordstykke_id)
+    if own or not sfe:
+        return own
+    out: list[dict] = []
+    for sib in jordstykker_by_sfe(sfe):
+        if sib["id_lokalId"] != jordstykke_id:
+            out += husnumre_on_jordstykke(sib["id_lokalId"])
+    return out
+
+
+def nearest_candidate(candidates: list[dict], lat: float, lng: float) -> dict | None:
+    """Closest adgangsadresse to a point (equirectangular, fine at parcel scale)."""
+    k = cos(radians(lat))
+    best, best_d = None, float("inf")
+    for c in candidates:
+        if c.get("x") is None or c.get("y") is None:
+            continue
+        d = ((c["x"] - lng) * k) ** 2 + (c["y"] - lat) ** 2
+        if d < best_d:
+            best, best_d = c, d
+    return best

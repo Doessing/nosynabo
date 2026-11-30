@@ -672,6 +672,26 @@ function selectSuggestion(s) {
 }
 
 // ── Multi-address management ───────────────────────────────────────────────
+// Boligsiden data is always bound to the address it was fetched for
+// (entry.salesFor). A response for an address the entry no longer shows is
+// dropped, so sales/boligareal never appear under a different address.
+function fetchSales(entry, addr) {
+  entry.salesFor = addr;
+  entry.salesHistory = null;
+  entry.salesLoading = true;
+  renderSidebar();
+  fetch(`/api/sales-history?q=${encodeURIComponent(addr)}`)
+    .then(r => r.ok ? r.json() : null)
+    .then(sh => { if (entry.salesFor === addr) entry.salesHistory = sh; })
+    .catch(() => { /* ignore - optional enrichment */ })
+    .finally(() => {
+      // Bug 14: entry may have been removed while fetch was in flight
+      if (!entries.includes(entry) || entry.salesFor !== addr) return;
+      entry.salesLoading = false;
+      renderSidebar();
+    });
+}
+
 async function addAddress(label, lat, lng, epsg25832 = null) {
   // Bug 9: reject duplicates (same label already in the list). Scroll the
   // existing entry into view rather than silently returning, so the search
@@ -711,16 +731,7 @@ async function addAddress(label, lat, lng, epsg25832 = null) {
       renderSidebar();
     })
     .catch(() => { /* ignore - tinglysning result supersedes */ });
-  fetch(`/api/sales-history?q=${encodeURIComponent(label)}`)
-    .then(r => r.ok ? r.json() : null)
-    .then(sh => { entry.salesHistory = sh; })
-    .catch(() => { /* ignore - optional enrichment */ })
-    .finally(() => {
-      // Bug 14: entry may have been removed while fetch was in flight
-      if (!entries.includes(entry)) return;
-      entry.salesLoading = false;
-      renderSidebar();
-    });
+  fetchSales(entry, label);
 
   await loadEntry(entry);
   scrollToEntry(entries.indexOf(entry));
@@ -768,8 +779,9 @@ async function addMatrikel(hit) {
     matrikelnr, ejerlavkode, ejerlavsnavn,
     bfenummer: hit.bfenummer || null,
     clickGeometry: hit.geometry || null,
+    clickAdresse: hit.adresse || null,
     basis: {
-      adresse: null, matrikelnr, ejerlavsnavn: ejerlavsnavn || ejerlavkode,
+      adresse: hit.adresse?.betegnelse || null, matrikelnr, ejerlavsnavn: ejerlavsnavn || ejerlavkode,
       areal_m2: hit.areal_m2, bfenummer: hit.bfenummer || null,
     },
   };
@@ -781,28 +793,20 @@ async function addMatrikel(hit) {
   // once tingbog data arrives.
   syncMatrikelOverlay();
 
+  // /api/click chose the address nearest the click; Boligsiden starts now and
+  // tinglysning tries the same address first.
+  if (entry.clickAdresse) fetchSales(entry, entry.clickAdresse.betegnelse);
+
   await loadEntry(entry);
   scrollToEntry(entries.indexOf(entry));
 
-  // Boligsiden sales history once the matrikel-flow resolved a concrete
-  // address. The address-flow does this inline in addAddress(); we mirror
-  // it here so map-clicks also get "Til salg" badges and the registreringer
-  // table. Skipped if the lookup failed or no address came back (typical
-  // for unbuilt parcels). Same fire-and-forget pattern as addAddress.
-  const resolvedAddr = entry.data?._matrikel_fallback?.parent_adresse
+  // If tinglysning had to use another address on the property (the chosen
+  // one has no tingbog covering this matrikel), Boligsiden follows it.
+  const resolvedAddr = entry.data?.opslag_adresse
+    || entry.data?._matrikel_fallback?.parent_adresse
     || entry.data?.adresse;
-  if (entry.status === 'ok' && resolvedAddr) {
-    entry.salesLoading = true;
-    renderSidebar();
-    fetch(`/api/sales-history?q=${encodeURIComponent(resolvedAddr)}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(sh => { entry.salesHistory = sh; })
-      .catch(() => { /* ignore - optional enrichment */ })
-      .finally(() => {
-        if (!entries.includes(entry)) return;
-        entry.salesLoading = false;
-        renderSidebar();
-      });
+  if (entry.status === 'ok' && resolvedAddr && resolvedAddr !== entry.salesFor) {
+    fetchSales(entry, resolvedAddr);
   }
 }
 
@@ -830,6 +834,7 @@ async function loadEntry(entry) {
     try {
       const url = entry.lookupMode === 'matrikel'
         ? `/api/lookup-matrikel?matrikelnr=${encodeURIComponent(entry.matrikelnr)}&ejerlavskode=${encodeURIComponent(entry.ejerlavkode)}&lat=${encodeURIComponent(entry.lat)}&lng=${encodeURIComponent(entry.lng)}`
+          + (entry.clickAdresse ? `&adgang=${encodeURIComponent(entry.clickAdresse.id)}` : '')
         : `/api/lookup?q=${encodeURIComponent(entry.label)}`;
       res = await fetch(url);
     } catch (e) {
@@ -846,7 +851,8 @@ async function loadEntry(entry) {
           // with '(via matrikel X)' so the user knows this came from a click
           // rather than a typed address - the result may be a representative
           // tingbog if the matrikel hosts more than one ejendom.
-          const addr = entry.data?._matrikel_fallback?.parent_adresse || entry.data?.adresse;
+          const addr = entry.data?.opslag_adresse
+            || entry.data?._matrikel_fallback?.parent_adresse || entry.data?.adresse;
           if (addr) {
             entry.label = `${addr} (via matrikel ${entry.matrikelnr})`;
           }

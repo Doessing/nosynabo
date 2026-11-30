@@ -819,6 +819,7 @@ class TinglysningClient:
         ejerlavskode: str,
         click_lat: float | None = None,
         click_lng: float | None = None,
+        prefer_adgang: str | None = None,
     ) -> tuple[dict, str] | None:
         """Find the tingbog for a matrikel by asking DAR for its addresses.
 
@@ -833,10 +834,16 @@ class TinglysningClient:
         the specific dwelling. This restores the per-flat lookup behaviour
         the old address-flow had for andelsbolig clicks.
 
+        `prefer_adgang` (DAR husnummer id, chosen by /api/click) is tried
+        first, so the address shown and sent to Boligsiden is the one whose
+        tingbog we return whenever that address has one.
+
         Returns (tingbog_data, parent_address_label) or None.
         """
         jord = dafo.jordstykke(matrikelnr, ejerlavskode)
         candidates = dafo.husnumre_on_jordstykke(jord["id_lokalId"]) if jord else []
+        # Stable sort: preferred address first, rest keep DAR order.
+        candidates = sorted(candidates, key=lambda c: c.get("id") != prefer_adgang)
         upstream_errors = 0
         candidates_tried = 0
         for c in candidates:
@@ -863,7 +870,7 @@ class TinglysningClient:
             if not items:
                 continue
             try:
-                tingbog = self.get_tingbog(items[0]["uuid"])
+                tingbog = self.get_tingbog(_pick_item(items, None, None)["uuid"])
             except (RuntimeError, requests.exceptions.RequestException) as e:
                 _reraise_if_outage(e)
                 upstream_errors += 1
@@ -909,6 +916,7 @@ class TinglysningClient:
                 sib_addrs = dafo.husnumre_on_jordstykke(sib["id_lokalId"])
             except requests.RequestException:
                 continue
+            sib_addrs = sorted(sib_addrs, key=lambda c: c.get("id") != prefer_adgang)
             for c in sib_addrs:
                 postnr = c.get("postnr")
                 vejnavn = c.get("vejnavn")
@@ -923,7 +931,7 @@ class TinglysningClient:
                 if not items:
                     continue
                 try:
-                    tingbog = self.get_tingbog(items[0]["uuid"])
+                    tingbog = self.get_tingbog(_pick_item(items, None, None)["uuid"])
                 except (RuntimeError, requests.exceptions.RequestException) as e:
                     _reraise_if_outage(e)
                     continue
