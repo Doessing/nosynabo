@@ -8,3 +8,6 @@ tests/parity_matrikel.py
 .env
 *.env
 secrets*
+
+# DST rate store (generated at runtime)
+data/

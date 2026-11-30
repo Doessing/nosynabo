@@ -154,7 +154,7 @@ nosynabo composes data from several public Danish registers. None of them requir
 | **tinglysning.dk ejendomsoeg** | Physical property records: owners, valuation, mortgages, easements | ALTCHA |
 | **tinglysning.dk andelsoeg** | Cooperative-share records: individual member's mortgages on their share | ALTCHA |
 | **Boligsiden** | Historical sale prices; active listing status and link | None |
-| **DST DNRNURI** | Nationalbanken rate statistics (for loan-type estimation) | None |
+| **DST DNRNURI** | Nationalbanken rate statistics (for loan-type estimation). Full history cached in memory + `data/dst_rates.json` (`NOSYNABO_DST_FILE`); re-downloaded when DST's `tableinfo.updated` changes or the file is missing | None |
 | **ESMA FIRDS** | Definitive loan-type via ISIN lookup (when the caller provides an ISIN) | None |
 
 ALTCHA is a CAPTCHA-style proof-of-work: the server hands out a challenge, the client solves a short hash puzzle, and submits the answer with the actual request. `nosy_nabo.py` solves ALTCHA transparently.

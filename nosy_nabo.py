@@ -12,7 +12,10 @@ when an ISIN is provided (via ESMA FIRDS).
 import base64
 import hashlib
 import json
+import logging
+import os
 import re
+import threading
 import time
 from datetime import datetime, timedelta
 
@@ -23,6 +26,7 @@ import dafo
 
 BASE_URL = "https://www.tinglysning.dk/tinglysning/unsecrest"
 DST_API_URL = "https://api.statbank.dk/v1/data"
+log = logging.getLogger(__name__)
 FIRDS_URL = "https://registers.esma.europa.eu/solr/esma_registers_firds/select"
 
 # Maps DST RENTFIX codes to human-readable loan type names
@@ -100,14 +104,116 @@ def _solve_altcha(challenge_data: dict) -> str:
 
 
 def _fetch_dst_rates(months: list[str]) -> dict:
-    """Fetch effective rates and bidrag from DST for given months.
+    """Effective rates and bidrag for the given months.
+
+    Served from the local DST store (full DNRNURI history, see
+    _refresh_dst_store) when it is loaded; months DST has not published are
+    simply absent. Falls back to a live DST query while the store is not yet
+    available (first boot, before the background backfill finishes).
 
     Returns {month: {rentfix_code: {"effective": float, "bidrag": float, "coupon": float}}}
     """
+    store = _dst_store
+    if store is not None:
+        return {m: store[m] for m in months if m in store}
     key = tuple(months)
     hit = _dst_cache.get(key)
     if hit is not None:
         return hit
+    result = _query_dst(months)
+    _dst_cache[key] = result
+    return result
+
+
+# ── Local DST store ───────────────────────────────────────────────────────────
+# DST answers historical months slowly (~10 s per query regardless of size), so
+# we keep the full DNRNURI history on disk and in memory. Nationalbanken
+# revises the last 2 months on every monthly release and may revise all history
+# in May/September, so instead of tracking revision windows we re-download the
+# whole table whenever DST's `updated` timestamp for it changes.
+DST_TABLEINFO_URL = "https://api.statbank.dk/v1/tableinfo"
+DST_STORE_PATH = os.environ.get(
+    "NOSYNABO_DST_FILE",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "dst_rates.json"),
+)
+_DST_CHECK_INTERVAL_S = 86400
+_dst_store: dict | None = None
+_dst_store_updated: str | None = None
+_dst_refresher_started = False
+_dst_lock = threading.Lock()
+
+
+def _dst_tableinfo() -> tuple[str, list[str]]:
+    """Return (updated timestamp, all published month codes) for DNRNURI."""
+    resp = requests.post(DST_TABLEINFO_URL, json={
+        "table": "DNRNURI", "format": "JSON", "lang": "da",
+    }, timeout=15)
+    resp.raise_for_status()
+    info = resp.json()
+    tid = next(v for v in info["variables"] if v["id"] == "Tid")
+    return info["updated"], [v["id"] for v in tid["values"]]
+
+
+def _load_dst_file() -> bool:
+    """Load the store from disk. Missing or unreadable file -> False."""
+    global _dst_store, _dst_store_updated
+    try:
+        with open(DST_STORE_PATH, encoding="utf-8") as f:
+            data = json.load(f)
+        months, updated = data["months"], data["updated"]
+        if not isinstance(months, dict) or not months:
+            raise ValueError("empty store")
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        log.warning("DST store %s unreadable (%s) - will re-download", DST_STORE_PATH, e)
+        return False
+    _dst_store, _dst_store_updated = months, updated
+    return True
+
+
+def _refresh_dst_store() -> None:
+    """Download the full table if the file is missing or DST has published since."""
+    global _dst_store, _dst_store_updated
+    with _dst_lock:
+        if _dst_store is None:
+            _load_dst_file()
+        updated, months = _dst_tableinfo()
+        if _dst_store is not None and updated == _dst_store_updated:
+            return
+        t0 = time.perf_counter()
+        store = _query_dst(months)
+        os.makedirs(os.path.dirname(DST_STORE_PATH), exist_ok=True)
+        tmp = DST_STORE_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"updated": updated, "months": store}, f, separators=(",", ":"))
+        os.replace(tmp, DST_STORE_PATH)
+        _dst_store, _dst_store_updated = store, updated  # atomic reference swap
+        log.info("DST store refreshed: %d months, updated=%s, %.1fs",
+                 len(store), updated, time.perf_counter() - t0)
+
+
+def start_dst_refresher() -> None:
+    """Load the store from disk now; refresh in a daemon thread, then daily."""
+    global _dst_refresher_started
+    if _dst_refresher_started:
+        return
+    _dst_refresher_started = True
+    _load_dst_file()
+
+    def loop():
+        while True:
+            try:
+                _refresh_dst_store()
+            except Exception as e:  # keep serving old data; retry next cycle
+                log.warning("DST store refresh failed: %s", e)
+            time.sleep(_DST_CHECK_INTERVAL_S)
+
+    threading.Thread(target=loop, name="dst-refresher", daemon=True).start()
+
+
+def _query_dst(months: list[str]) -> dict:
+    """Live DNRNURI query for the given months (no caching)."""
     resp = requests.post(DST_API_URL, json={
         "table": "DNRNURI",
         "format": "JSONSTAT",
@@ -143,7 +249,6 @@ def _fetch_dst_rates(months: list[str]) -> dict:
                     "bidrag": bid,
                     "coupon": round(eff - bid, 4),
                 }
-    _dst_cache[key] = result
     return result
 
 
