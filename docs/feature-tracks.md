@@ -143,3 +143,31 @@ Dataforsyningen login/keys from 2026-11-30). `dafo.gsearch()` now does a
 case-tolerant `startsWith` search on DAR GraphQL (`DAR_NavngivenVej` +
 `DAR_NavngivenVejPostnummer`, `DAR_Husnummer`, `DAR_Adresse`) with the same
 result shape; trailing words filter on postnr/town/etage/dør.
+
+## perf-baseline / dst-store (2026-11)
+
+Baseline (10 regression cases, cold caches, local): p50 9.4 s, 98% network wait,
+1.9% CPU. 89% of cold time was DST statbank: historical months take ~9-11 s per
+query on DST's side, and the old cache keyed on the exact 6-month window, so
+almost every new loan date missed it.
+
+Fix (`dst-store`): full DNRNURI history kept in memory + `data/dst_rates.json`
+(~38 KB, path via `NOSYNABO_DST_FILE`). Daily check of DST `tableinfo.updated`;
+on change, or when the file is missing/unreadable, the whole table is
+re-downloaded (~9 s, background thread). Re-downloading the whole table covers
+Nationalbanken's revision policy (last 2 months every release, all history
+possible in May/September). Result: cold p50 583 ms, max 1.1 s. Side effect:
+very recent loans now get an estimate from the published months instead of
+`unknown` (DST used to answer 400 for unpublished months).
+
+Remaining improvement points (cold path, after dst-store):
+- Datafordeler GraphQL: 84 calls / 10 lookups = 45% of cold time. Batch or
+  parallelise (resolve + matrikel-area enrichment).
+- ALTCHA solve: 1.27 MH/s in Python, mean 123 ms / worst 237 ms per new TL
+  session, 21% of cold time and the only CPU hotspot. Candidate for the Rust
+  mini-POC (PyO3, one function) - measure with the same harness.
+- Run independent upstreams (tinglysning, Boligsiden, Datafordeler) in parallel
+  instead of sequentially.
+- `annotate_loan_types` still ~57 ms/lookup wall (not DST) - find which upstream.
+- Warm path (p50 35 ms) is tinglysning `ejendomsoeg/soeg`, uncached - nothing for
+  Rust to win there.

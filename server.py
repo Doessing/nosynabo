@@ -19,7 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from mcp.server.fastmcp import FastMCP
 import uvicorn
 
-from nosy_nabo import TinglysningClient, get_loan_type_info
+from nosy_nabo import TinglysningClient, get_loan_type_info, start_dst_refresher
 from boligsiden import get_sales_history
 from resolver import resolve as resolve_address, ResolveError
 import dafo
@@ -253,6 +253,7 @@ _mcp_asgi = mcp_server.streamable_http_app()  # lazily initialises session_manag
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    start_dst_refresher()
     async with mcp_server.session_manager.run():
         yield
 
