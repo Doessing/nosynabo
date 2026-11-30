@@ -183,3 +183,12 @@ names or IPs are stored: `user` is the self-set tag from `?trace_tag=<name>`
 an in-memory salt rotated daily. Report: `python3 tools/trace_report.py
 [--user mig | --exclude mig] [--path /api/lookup] [--since YYYY-MM-DD]`.
 Before enabling on prod: mention it in the privacy text.
+
+## progressive (2026-11)
+
+Results render in stages instead of waiting for tinglysning: a basis card
+(address, the address' own matrikel, grundareal, BFE) from `/api/resolve` or
+`/api/click` (~0.2-0.7 s), Boligsiden started in parallel (boligareal
+`living_area_m2`, "Til salg", salgshistorik), then the tingbog cards. Card
+order: matrikler, vurdering, ejere, salgshistorik, hæftelser, servitutter.
+Click flow still starts Boligsiden after tinglysning (address not known yet).
