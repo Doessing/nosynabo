@@ -356,6 +356,7 @@ def click(lat: float = Query(...), lng: float = Query(...), response: Response =
         "esrejendomsnr": None,
         "sfeejendomsnr": sfe,
         "geometry": geometry,
+        "areal_m2": j.get("registreretAreal"),
         "click_lat": lat,
         "click_lng": lng,
         "click_epsg_25832": _to_epsg_25832(lat, lng),
@@ -537,7 +538,9 @@ def resolve_endpoint(q: str = Query(...)):
     endpoints without re-paying the address round-trip cost.
     """
     try:
-        return resolve_address(q).to_dict()
+        r = resolve_address(q)
+        jord = dafo.jordstykke(r.matrikelnr, r.ejerlavskode) if r.matrikelnr and r.ejerlavskode else None
+        return {**r.to_dict(), "areal_m2": (jord or {}).get("registreretAreal")}
     except ResolveError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except requests.RequestException as e:

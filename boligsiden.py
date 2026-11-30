@@ -48,6 +48,7 @@ def _fetch_address_data(uuid: str) -> dict[str, Any]:
       ``registrations``  - enriched sale registrations (newest first)
       ``is_on_market``   - True if the property is currently listed for sale
       ``boligsiden_url`` - direct link to the Boligsiden listing (or None)
+      ``living_area_m2`` - BBR boligareal of the unit (or None)
     """
     cached = _SALES_CACHE.get(uuid)
     if cached is not None:
@@ -59,6 +60,7 @@ def _fetch_address_data(uuid: str) -> dict[str, Any]:
             "registrations": [],
             "is_on_market": False,
             "boligsiden_url": None,
+            "living_area_m2": None,
         }
         _SALES_CACHE[uuid] = result
         return result
@@ -94,6 +96,7 @@ def _fetch_address_data(uuid: str) -> dict[str, Any]:
         "registrations": enriched,
         "is_on_market": is_on_market,
         "boligsiden_url": boligsiden_url,
+        "living_area_m2": data.get("livingArea"),
     }
     _SALES_CACHE[uuid] = result
     return result
