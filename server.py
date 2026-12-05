@@ -341,6 +341,14 @@ def click(lat: float = Query(...), lng: float = Query(...), response: Response =
         )
     sfe = j.get("samletFastEjendomLokalId")
 
+    # The address shown, sent to Boligsiden and searched first in tinglysning
+    # is chosen once, here: the adgangsadresse nearest to the click.
+    try:
+        near = dafo.nearest_candidate(dafo.property_addresses(jid, sfe), lat, lng)
+    except requests.RequestException as e:
+        log.warning("click address lookup failed: %s", e)
+        near = None
+
     # Modest cache so re-clicks on the same parcel don't re-query upstream.
     # Jordstykke polygons change rarely (cadastral updates are infrequent).
     if response is not None:
@@ -356,6 +364,8 @@ def click(lat: float = Query(...), lng: float = Query(...), response: Response =
         "esrejendomsnr": None,
         "sfeejendomsnr": sfe,
         "geometry": geometry,
+        "areal_m2": j.get("registreretAreal"),
+        "adresse": {"id": near["id"], "betegnelse": near["betegnelse"]} if near else None,
         "click_lat": lat,
         "click_lng": lng,
         "click_epsg_25832": _to_epsg_25832(lat, lng),
@@ -368,6 +378,7 @@ def lookup_matrikel(
     ejerlavskode: str = Query(..., min_length=1),
     lat: float | None = Query(None),
     lng: float | None = Query(None),
+    adgang: str | None = Query(None),
 ):
     """Tingbog lookup driven by (matrikelnr, ejerlavskode) - the click path.
 
@@ -391,7 +402,7 @@ def lookup_matrikel(
     try:
         fallback = _client._find_tingbog_by_matrikel(
             matrikelnr, ejerlavskode,
-            click_lat=lat, click_lng=lng,
+            click_lat=lat, click_lng=lng, prefer_adgang=adgang,
         )
     except requests.Timeout:
         log.warning("lookup-matrikel timeout for %s / %s", matrikelnr, ejerlavskode)
@@ -448,6 +459,9 @@ def lookup_matrikel(
     # signals to the user that this came from a click rather than a search.
     tingbog["_matrikel_fallback"] = None
     tingbog.setdefault("andelsbolig", None)
+    # DAR betegnelse of the address whose tingbog this is. The frontend
+    # labels the entry with it and only shows Boligsiden data fetched for it.
+    tingbog["opslag_adresse"] = parent_adresse or None
     return tingbog
 
 
@@ -537,7 +551,9 @@ def resolve_endpoint(q: str = Query(...)):
     endpoints without re-paying the address round-trip cost.
     """
     try:
-        return resolve_address(q).to_dict()
+        r = resolve_address(q)
+        jord = dafo.jordstykke(r.matrikelnr, r.ejerlavskode) if r.matrikelnr and r.ejerlavskode else None
+        return {**r.to_dict(), "areal_m2": (jord or {}).get("registreretAreal")}
     except ResolveError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except requests.RequestException as e:

@@ -672,6 +672,26 @@ function selectSuggestion(s) {
 }
 
 // ── Multi-address management ───────────────────────────────────────────────
+// Boligsiden data is always bound to the address it was fetched for
+// (entry.salesFor). A response for an address the entry no longer shows is
+// dropped, so sales/boligareal never appear under a different address.
+function fetchSales(entry, addr) {
+  entry.salesFor = addr;
+  entry.salesHistory = null;
+  entry.salesLoading = true;
+  renderSidebar();
+  fetch(`/api/sales-history?q=${encodeURIComponent(addr)}`)
+    .then(r => r.ok ? r.json() : null)
+    .then(sh => { if (entry.salesFor === addr) entry.salesHistory = sh; })
+    .catch(() => { /* ignore - optional enrichment */ })
+    .finally(() => {
+      // Bug 14: entry may have been removed while fetch was in flight
+      if (!entries.includes(entry) || entry.salesFor !== addr) return;
+      entry.salesLoading = false;
+      renderSidebar();
+    });
+}
+
 async function addAddress(label, lat, lng, epsg25832 = null) {
   // Bug 9: reject duplicates (same label already in the list). Scroll the
   // existing entry into view rather than silently returning, so the search
@@ -692,26 +712,29 @@ async function addAddress(label, lat, lng, epsg25832 = null) {
     epsg_25832: epsg25832 || null,
     data: null, error: null, loading: true, status: null,
     marker, salesHistory: null, salesLoading: true,
-    lookupMode: 'address',
+    lookupMode: 'address', basis: null,
   };
   entries.push(entry);
   renderSidebar();
   scrollToEntry(idx);
 
+  // Address/matrikel basics (~200 ms) and Boligsiden (~300 ms) do not depend
+  // on tinglysning, so start them alongside it and show them as they land.
+  fetch(`/api/resolve?q=${encodeURIComponent(label)}`)
+    .then(r => r.ok ? r.json() : null)
+    .then(r => {
+      if (!r || !entries.includes(entry)) return;
+      entry.basis = {
+        adresse: r.label, matrikelnr: r.matrikelnr,
+        ejerlavsnavn: r.ejerlavsnavn, areal_m2: r.areal_m2,
+      };
+      renderSidebar();
+    })
+    .catch(() => { /* ignore - tinglysning result supersedes */ });
+  fetchSales(entry, label);
+
   await loadEntry(entry);
   scrollToEntry(entries.indexOf(entry));
-
-  // Fetch sales history in the background; re-render when done.
-  fetch(`/api/sales-history?q=${encodeURIComponent(label)}`)
-    .then(r => r.ok ? r.json() : null)
-    .then(sh => { entry.salesHistory = sh; })
-    .catch(() => { /* ignore - optional enrichment */ })
-    .finally(() => {
-      // Bug 14: entry may have been removed while fetch was in flight
-      if (!entries.includes(entry)) return;
-      entry.salesLoading = false;
-      renderSidebar();
-    });
 }
 
 // Add an entry resolved from a map click (matrikel-first flow). The click
@@ -756,6 +779,11 @@ async function addMatrikel(hit) {
     matrikelnr, ejerlavkode, ejerlavsnavn,
     bfenummer: hit.bfenummer || null,
     clickGeometry: hit.geometry || null,
+    clickAdresse: hit.adresse || null,
+    basis: {
+      adresse: hit.adresse?.betegnelse || null, matrikelnr, ejerlavsnavn: ejerlavsnavn || ejerlavkode,
+      areal_m2: hit.areal_m2, bfenummer: hit.bfenummer || null,
+    },
   };
   entries.push(entry);
   renderSidebar();
@@ -765,28 +793,20 @@ async function addMatrikel(hit) {
   // once tingbog data arrives.
   syncMatrikelOverlay();
 
+  // /api/click chose the address nearest the click; Boligsiden starts now and
+  // tinglysning tries the same address first.
+  if (entry.clickAdresse) fetchSales(entry, entry.clickAdresse.betegnelse);
+
   await loadEntry(entry);
   scrollToEntry(entries.indexOf(entry));
 
-  // Boligsiden sales history once the matrikel-flow resolved a concrete
-  // address. The address-flow does this inline in addAddress(); we mirror
-  // it here so map-clicks also get "Til salg" badges and the registreringer
-  // table. Skipped if the lookup failed or no address came back (typical
-  // for unbuilt parcels). Same fire-and-forget pattern as addAddress.
-  const resolvedAddr = entry.data?._matrikel_fallback?.parent_adresse
+  // If tinglysning had to use another address on the property (the chosen
+  // one has no tingbog covering this matrikel), Boligsiden follows it.
+  const resolvedAddr = entry.data?.opslag_adresse
+    || entry.data?._matrikel_fallback?.parent_adresse
     || entry.data?.adresse;
-  if (entry.status === 'ok' && resolvedAddr) {
-    entry.salesLoading = true;
-    renderSidebar();
-    fetch(`/api/sales-history?q=${encodeURIComponent(resolvedAddr)}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(sh => { entry.salesHistory = sh; })
-      .catch(() => { /* ignore - optional enrichment */ })
-      .finally(() => {
-        if (!entries.includes(entry)) return;
-        entry.salesLoading = false;
-        renderSidebar();
-      });
+  if (entry.status === 'ok' && resolvedAddr && resolvedAddr !== entry.salesFor) {
+    fetchSales(entry, resolvedAddr);
   }
 }
 
@@ -814,6 +834,7 @@ async function loadEntry(entry) {
     try {
       const url = entry.lookupMode === 'matrikel'
         ? `/api/lookup-matrikel?matrikelnr=${encodeURIComponent(entry.matrikelnr)}&ejerlavskode=${encodeURIComponent(entry.ejerlavkode)}&lat=${encodeURIComponent(entry.lat)}&lng=${encodeURIComponent(entry.lng)}`
+          + (entry.clickAdresse ? `&adgang=${encodeURIComponent(entry.clickAdresse.id)}` : '')
         : `/api/lookup?q=${encodeURIComponent(entry.label)}`;
       res = await fetch(url);
     } catch (e) {
@@ -830,7 +851,8 @@ async function loadEntry(entry) {
           // with '(via matrikel X)' so the user knows this came from a click
           // rather than a typed address - the result may be a representative
           // tingbog if the matrikel hosts more than one ejendom.
-          const addr = entry.data?._matrikel_fallback?.parent_adresse || entry.data?.adresse;
+          const addr = entry.data?.opslag_adresse
+            || entry.data?._matrikel_fallback?.parent_adresse || entry.data?.adresse;
           if (addr) {
             entry.label = `${addr} (via matrikel ${entry.matrikelnr})`;
           }
@@ -955,6 +977,7 @@ function renderSidebar() {
     `));
 
     if (entry.loading) {
+      if (entry.basis) section.appendChild(renderBasisCard(entry.basis, entry.salesHistory));
       if (entry.status === 'retrying') {
         section.appendChild(html('<div class="spinner">Tinglysning.dk svarer langsomt - forsøger igen om et øjeblik…</div>'));
       } else {
@@ -985,6 +1008,7 @@ function renderSidebar() {
           </div>
         `));
       } else {
+        if (entry.basis) section.appendChild(renderBasisCard(entry.basis, entry.salesHistory));
         section.appendChild(html(`
           <div class="error-banner">
             ${esc(entry.error)}
@@ -1004,6 +1028,29 @@ function renderSidebar() {
       el.appendChild(html('<hr class="entry-divider">'));
     }
   });
+}
+
+function livingAreaHtml(salesHistory) {
+  const a = salesHistory?.living_area_m2;
+  return Number.isFinite(a) ? ` · Boligareal ${formatArea(a)}` : '';
+}
+
+// Shown while tinglysning is still loading: data from /api/resolve or
+// /api/click (address, the address' own matrikel) plus Boligsiden if it has
+// already answered. The full tingbog cards replace it.
+function renderBasisCard(b, salesHistory) {
+  const living = salesHistory?.living_area_m2;
+  return html(`
+    <div class="card">
+      ${b.adresse ? `<div class="address-header">${esc(b.adresse)}</div>` : ''}
+      <table>
+        <tr><td>Matrikel</td><td>${esc(b.matrikelnr || '-')}${b.ejerlavsnavn ? `, ${esc(b.ejerlavsnavn)}` : ''}</td></tr>
+        ${Number.isFinite(b.areal_m2) ? `<tr><td>Grundareal</td><td>${formatArea(b.areal_m2)}</td></tr>` : ''}
+        ${Number.isFinite(living) ? `<tr><td>Boligareal</td><td>${formatArea(living)}</td></tr>` : ''}
+        ${b.bfenummer ? `<tr><td>BFE-nummer</td><td>${esc(String(b.bfenummer))}</td></tr>` : ''}
+      </table>
+    </div>
+  `);
 }
 
 function renderEntryCards(container, d, salesHistory) {
@@ -1051,7 +1098,7 @@ function renderEntryCards(container, d, salesHistory) {
     container.appendChild(html(`
       <div class="card">
         <div class="address-header">${forSaleHtml}</div>
-        <div class="property-type">${esc(d.ejendomstype)}</div>
+        <div class="property-type">${esc(d.ejendomstype)}${livingAreaHtml(salesHistory)}</div>
       </div>
     `));
   }
@@ -1141,6 +1188,33 @@ function renderEntryCards(container, d, salesHistory) {
     `));
   }
 
+  if (salesHistory?.registrations?.length) {
+    const monthsDa = ['jan','feb','mar','apr','maj','jun','jul','aug','sep','okt','nov','dec'];
+    const shortDate = (iso) => {
+      if (!iso) return '';
+      const [y, m] = iso.split('-');
+      return `${monthsDa[parseInt(m, 10) - 1] || m} ${y}`;
+    };
+    const rows = salesHistory.registrations.map(r => {
+      const pricePerM2 = r.perAreaPrice ? `${fmt(r.perAreaPrice)}` : '-';
+      return `<tr>
+        <td>${shortDate(r.date)}</td>
+        <td class="num">${fmt(r.amount)}</td>
+        <td class="num">${pricePerM2}</td>
+        <td>${esc(r.typeLabel || '')}</td>
+      </tr>`;
+    }).join('');
+    container.appendChild(html(`
+      <div class="card">
+        <div class="card-title">Salgshistorik <span class="card-note">(via Boligsiden)</span></div>
+        <table class="sales-history">
+          <thead><tr><th>Dato</th><th class="num">Pris (kr.)</th><th class="num">Pris/m²</th><th>Type</th></tr></thead>
+          ${rows}
+        </table>
+      </div>
+    `));
+  }
+
   if (d.haeftelser?.length) {
     const card = html('<div class="card"><div class="card-title">Hæftelser</div></div>');
     d.haeftelser.forEach(h => card.appendChild(renderMortgage(h)));
@@ -1176,32 +1250,6 @@ function renderEntryCards(container, d, salesHistory) {
     `));
   }
 
-  if (salesHistory?.registrations?.length) {
-    const monthsDa = ['jan','feb','mar','apr','maj','jun','jul','aug','sep','okt','nov','dec'];
-    const shortDate = (iso) => {
-      if (!iso) return '';
-      const [y, m] = iso.split('-');
-      return `${monthsDa[parseInt(m, 10) - 1] || m} ${y}`;
-    };
-    const rows = salesHistory.registrations.map(r => {
-      const pricePerM2 = r.perAreaPrice ? `${fmt(r.perAreaPrice)}` : '-';
-      return `<tr>
-        <td>${shortDate(r.date)}</td>
-        <td class="num">${fmt(r.amount)}</td>
-        <td class="num">${pricePerM2}</td>
-        <td>${esc(r.typeLabel || '')}</td>
-      </tr>`;
-    }).join('');
-    container.appendChild(html(`
-      <div class="card">
-        <div class="card-title">Salgshistorik <span class="card-note">(via Boligsiden)</span></div>
-        <table class="sales-history">
-          <thead><tr><th>Dato</th><th class="num">Pris (kr.)</th><th class="num">Pris/m²</th><th>Type</th></tr></thead>
-          ${rows}
-        </table>
-      </div>
-    `));
-  }
 }
 
 function renderMortgage(h) {
